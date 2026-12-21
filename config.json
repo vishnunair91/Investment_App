@@ -1,0 +1,50 @@
+{
+  "start_date": null,
+  "end_date": null,
+  "price_days": 120,
+  "news_days": 15,
+  "max_price_rows": 180,
+  "max_news_items": 25,
+  "max_news_in_prompt": 20,
+  "max_comparison_news_per_stock": 3,
+  "news_chunk_days": 1,
+  "news_request_delay_seconds": 1,
+  "max_stocks": null,
+  "fetch_valuation": true,
+  "enable_ollama": true,
+  "ollama_num_ctx": 16384,
+  "ollama_num_predict": 8192,
+  "comparison_num_predict": 8192,
+  "comparison_window_rows": 180,
+  "model": "qwen3:1.7b",
+  "ollama_url": "http://localhost:11434",
+  "enable_news": true,
+  "learning_service": {
+    "poll_minutes": 60,
+    "port": 8765,
+    "history_days": 180,
+    "api_news_limit": 25,
+    "pulse_history_sessions": 20,
+    "model_pulse_sessions": 5
+  },
+  "news_rss_feeds": {
+    "NVDA": [
+      {
+        "source": "NVIDIA Investor Relations (issuer)",
+        "url": "https://nvidianews.nvidia.com/cats/press_release.xml"
+      }
+    ],
+    "GOOGL": [
+      {
+        "source": "Google (issuer)",
+        "url": "https://blog.google/rss/"
+      }
+    ],
+    "CAT": [
+      {
+        "source": "Bing News - Caterpillar",
+        "url": "https://www.bing.com/news/search?q=Caterpillar+Inc+stock&format=rss"
+      }
+    ]
+  }
+}

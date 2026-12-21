@@ -1,0 +1,34 @@
+{
+  "model": "qwen3:1.7b",
+  "ollama_url": "http://localhost:11434",
+  "news_days": 14,
+  "max_news": 35,
+  "fees_pct": 0,
+  "stocks": [
+    {
+      "symbol": "NVDA",
+      "name": "NVIDIA",
+      "indmoney_url": "https://www.indmoney.com/us-stocks/nvidia-corporation-share-price-nvda",
+      "avg_price_usd": 164.05,
+      "shares": 2.63329365,
+      "budget_inr": 15000
+    },
+    {
+      "symbol": "GOOGL",
+      "name": "Alphabet Class A",
+      "indmoney_url": "https://www.indmoney.com/us-stocks/alphabet-inc-class-a-shares-share-price-googl",
+      "avg_price_usd": 296.59,
+      "shares": 0.67434079,
+      "budget_inr": 15000
+    },
+    {
+      "symbol": "CAT",
+      "name": "Caterpillar",
+      "indmoney_url": "https://www.indmoney.com/us-stocks/caterpillar-inc-share-price-cat",
+      "avg_price_usd": 585.46,
+      "shares": 0.17080479,
+      "budget_inr": 15000
+    }
+  ],
+  "monthly_budget_inr": 15000
+}
