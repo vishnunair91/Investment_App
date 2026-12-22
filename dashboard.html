@@ -321,7 +321,7 @@ async function simulate(e){
       box.append(el("p","Prices through " + Object.entries(data.price_dates).map(([s,d])=>s+" "+d).join(" · ") +
         " · USD/INR " + data.fx_rate + " (" + data.fx_date + ")","muted"));
       box.append(el("p","Research weights · " + Object.entries(data.weights_pct).map(([k,v])=>k+" "+v.toFixed(1)+"%").join(" · "),"muted"));
-      if(!data.news_included) box.append(el("p","News excluded because coverage is incomplete.","notice"));
+      if(!data.news_included) box.append(el("p","News analysis is disabled.","notice"));
       if(!data.fundamentals_included) box.append(el("p","Financial health excluded because coverage is incomplete.","notice"));
       if(data.existing_over_cap.length) box.append(el("p","Already above the " + data.cap_pct + "% cap · " +
         data.existing_over_cap.join(", ") + ". No new money is assigned to these holdings.","notice"));
@@ -417,6 +417,8 @@ async function renderMonthlyPlan() {
     const lead = el("div",null,"plan-lead"), title = el("div");
     title.append(el("div","REVIEW FIRST","eyebrow"),el("div",p.candidate,"plan-symbol"),
       el("div","Priority " + p.priority_score.toFixed(2) + "/100","muted"));
+    if(num(p.evidence_confidence)) title.append(el("div","Evidence strength " + p.evidence_confidence.toFixed(1) +
+      "/100 · heuristic, not a probability","muted"));
     lead.append(title,el("div",p.amount_inr === null ? "Amount unavailable" : inr(p.amount_inr) + " illustrative maximum","plan-amount"));
     box.append(lead);
     const factors = el("div",null,"factor-grid");
@@ -438,6 +440,7 @@ async function renderMonthlyPlan() {
     if((p.alternatives || []).length) {
       const details=el("details"); details.append(el("summary","Other eligible candidates"));
       p.alternatives.forEach(c=>details.append(el("div",c.symbol + " · priority " + c.priority_score.toFixed(2) +
+        (num(c.evidence_confidence) ? " · evidence " + c.evidence_confidence.toFixed(1) + "/100" : "") +
         " · current weight " + c.weight_pct.toFixed(2) + "%","resultRow")));
       box.append(details);
     }
@@ -448,6 +451,11 @@ async function renderMonthlyPlan() {
 function signalArticle(item) {
   const row=el("div",null,"signal-item");
   row.append(safeLink(item.url,item.headline) || el("span",item.headline));
+  if(item.summary) {
+    const context=el("details");
+    context.append(el("summary","Article description"),el("p",item.summary,"muted"));
+    row.append(context);
+  }
   const meta=el("div",null,"signal-meta");
   if(item.sentiment) meta.append(el("span",item.sentiment,"signal-pill signal-" + item.sentiment));
   if(item.impact) meta.append(el("span",item.impact + " impact","signal-pill"));
@@ -470,7 +478,7 @@ async function renderNewsSignals() {
     (data.stocks || []).forEach(stock=>{
       const card=el("article",null,"signal-card"), head=el("div",null,"signal-head");
       head.append(el("h3",stock.symbol));
-      if(num(stock.score)) head.append(el("span",stock.score.toFixed(1) + "/100","signal-score"));
+      if(num(stock.score)) head.append(el("span","Raw " + stock.score.toFixed(1) + "/100","signal-score"));
       card.append(head);
       if(stock.status === "available") {
         const c=stock.counts;
@@ -480,6 +488,14 @@ async function renderNewsSignals() {
       if((stock.events || []).length) {
         const multi=stock.events.filter(e=>e.origins.length>1).length;
         card.append(el("small",stock.events.length + " story groups · " + multi + " with multiple attributed origins"));
+      }
+      const evidence=stock.evidence;
+      if(evidence) {
+        const label=num(evidence.adjusted_score) ? evidence.adjusted_score.toFixed(1) + "/100" : "Neutral · no usable evidence";
+        card.append(el("p","Recommendation news evidence · " + label + " · " + evidence.event_count +
+          " qualifying stories · " + evidence.origin_count + " named origins · " +
+          evidence.excluded_count + " excluded · " + (evidence.quality * 100).toFixed(0) + "% evidence strength","muted"));
+        card.append(el("small",evidence.method));
       }
       const items=stock.items || [];
       items.slice(0,3).forEach(i=>card.append(signalArticle(i)));

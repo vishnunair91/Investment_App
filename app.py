@@ -270,7 +270,8 @@ def market_allocation(service, budget, cash_pct=0, usd_inr=None, enforce_cap=Fal
     existing = sum(values.values())
     cap = Decimal(str(plan['max_weight_pct'])) / 100
     candidates = {plan['candidate']: {'priority_score': plan['priority_score'],
-                  'components': plan['components'], 'reasons': plan['reasons']}}
+                  'components': plan['components'], 'reasons': plan['reasons'],
+                  'evidence_confidence': plan.get('evidence_confidence')}}
     candidates.update({c['symbol']: c for c in plan['alternatives']})
     # Conservative per-stock limits assume all other new money remains in cash.
     limits = {s: max(0, int(((cap * existing - v) / (1 - cap) * 100))) if enforce_cap else total
@@ -302,6 +303,7 @@ def market_allocation(service, budget, cash_pct=0, usd_inr=None, enforce_cap=Fal
             for s,v in values.items()}
     post['Cash'] = round(float(Decimal(cash) / 100 / denominator * 100), 2)
     details = {s: {'score': candidates[s]['priority_score'], 'components': candidates[s]['components'],
+                   'evidence_confidence': candidates[s].get('evidence_confidence'),
                    'reasons': candidates[s]['reasons'], 'limit_inr': limits[s] / 100 if enforce_cap else None}
                if s in candidates else {'score': None, 'components': {},
                    'reasons': ['No additional allocation under the concentration cap.'], 'limit_inr': 0}
@@ -715,8 +717,110 @@ def news_summary(store, symbol, settings, now=None):
 def news_dashboard(service):
     now = datetime.now(UTC)
     return {"as_of_utc": now.isoformat(timespec="seconds"),
-            "stocks": [news_summary(service.store, s, service.settings, now) for s in service.symbols],
+            "stocks": [news_with_evidence(service.store, s, service.settings, now) for s in service.symbols],
             "note": "Model-classified reported developments. Scores are directional signals, not forecasts."}
+
+
+def evidence_news(store, symbol, settings, signal, now):
+    """Score company context using headlines and descriptions. Quality is heuristic."""
+    names = [a for a in news_aliases(settings, symbol) if a.casefold() != symbol.casefold()]
+    name_patterns = [re.compile(r"(?<!\w)" + re.escape(a) + r"(?!\w)", re.I) for a in names]
+    ticker = re.compile(r"(?<!\w)(?:\$" + re.escape(symbol) + r"|" +
+                        re.escape(symbol) + r"\s+(?:stock|shares))\b")
+    business = re.compile(r"\b(revenue|earnings|profit|profits|sales|orders|demand|contract|contracts|"
+                          r"margin|margins|costs|supply|shipment|shipments|guidance|forecast|"
+                          r"acquisition|acquires|regulation|export|exports|production|cloud|"
+                          r"chips|chip|investment|investments|competition|customers|dividend)\b", re.I)
+    promo = re.compile(r"\b(market (?:research |size |analysis |report|forecast)|cagr|industry report|"
+                       r"global .{0,45}market|research (?:report|and markets)|sponsored|advertorial)\b", re.I)
+    trusted = {"reuters", "associated press", "bloomberg", "afp", "financial times", "the wall street journal"}
+    lookback = news_options(settings)["lookback_days"]
+    accepted, excluded = [], 0
+    for item in signal.get("items", []):
+        title = str(item.get("headline") or "")
+        description = str(item.get("summary") or "")
+        context = title + ". " + description
+        origin = news_origin(item)
+        named = any(p.search(context) for p in name_patterns) or bool(ticker.search(context))
+        linked = any((any(p.search(part) for p in name_patterns) or ticker.search(part))
+                     and business.search(part) for part in re.split(r"[.!?;\n]+", context))
+        relevance = (1.0 if named and linked else 0.55 if named and business.search(context)
+                     else 0.35 if named else 0.0)
+        classification = item.get("relevance")
+        if classification == "unclear":
+            relevance *= 0.4
+        elif classification != "relevant":
+            relevance = 0
+        if not origin or not relevance or promo.search(title):
+            excluded += 1
+            continue
+        try:
+            published = datetime.fromisoformat(item["published"].replace("Z", "+00:00"))
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=UTC)
+            age = (now - published).total_seconds() / 86400
+        except (KeyError, ValueError, TypeError):
+            excluded += 1
+            continue
+        if age < 0 or age > lookback:
+            excluded += 1
+            continue
+        source = 1.0 if origin in trusted else 0.6
+        if "(issuer)" in str(item.get("source") or "").casefold():
+            source = 0.65
+        impact = {"low": 0.3, "medium": 0.65, "high": 1.0}.get(item.get("impact"), 0.3)
+        confidence = {"low": 0.25, "medium": 0.65, "high": 1.0}.get(item.get("confidence"), 0.25)
+        recency = max(0.1, 1 - age / lookback)
+        weight = (0.30 * relevance + 0.25 * impact + 0.20 * source + 0.15 * recency) * confidence
+        enriched = {**item, "_weight": weight, "_origin": origin}
+        accepted.append(enriched)
+    numerator = denominator = 0.0
+    origins = set()
+    events = news_events(accepted)
+    for event in events:
+        # Repeated stories from the same attributed origin contribute once.
+        by_origin = {}
+        for item in event["items"]:
+            origin = item["_origin"]
+            if origin not in by_origin or item["_weight"] > by_origin[origin]["_weight"]:
+                by_origin[origin] = item
+        origins.update(by_origin)
+        items = list(by_origin.values())
+        if not items:
+            continue
+        confirmation = min(1.0, (len(by_origin) - 1) / 2) * 0.10
+        event_weight = min(1.0, max(i["_weight"] for i in items) + confirmation)
+        directions = [{"bullish": 1, "bearish": -1, "neutral": 0}.get(i.get("sentiment"), 0)
+                      if i.get("relevance") == "relevant" else 0 for i in items]
+        total = sum(i["_weight"] for i in items)
+        direction = sum(d * i["_weight"] for d, i in zip(directions, items)) / total if total else 0
+        numerator += direction * event_weight
+        denominator += event_weight
+    raw = round(50 + 50 * numerator / denominator, 2) if denominator else None
+    # More distinct developments increase evidence strength; one story never implies certainty.
+    quality = round(min(0.85, denominator / 3), 3) if denominator else 0
+    adjusted = round(50 + (raw - 50) * quality, 2) if raw is not None else None
+    return {"status": "available" if raw is not None else "limited", "raw_score": raw,
+            "adjusted_score": adjusted, "quality": quality, "origin_count": len(origins),
+            "event_count": len(events), "accepted_count": len(accepted), "excluded_count": excluded,
+            "method": "Headline and description context, impact, source, recency and attributed confirmation. "
+                      "Repeated stories are grouped; source independence is not verified."}
+
+
+def news_with_evidence(store, symbol, settings, now):
+    signal = news_summary(store, symbol, settings, now)
+    signal["evidence"] = evidence_news(store, symbol, settings, signal, now)
+    return signal
+
+
+def recommendation_confidence(symbol, rank, use_value, value_history, fundamentals, news):
+    """Evidence strength on a 0–100 scale, with no probability interpretation."""
+    history = min(1, max(0, (rank.get("observations", 0) - 1) / 119))
+    quality = {"concentration": 1.0, "history": history,
+               "valuation": (0.85 if value_history else 0.6) if use_value else 0,
+               "fundamentals": 0.75 if fundamentals else 0,
+               "news": news.get("quality", 0)}
+    return quality
 
 
 
@@ -782,8 +886,8 @@ def monthly_plan(service, today=None, budget_override=None, enforce_cap=True, wi
     use_value = len(multiples) == len(stocks) and len(stocks) > 1
     value_scores, value_history = valuation_scores(service.store, multiples) if use_value else ({}, False)
     fundamentals = fundamental_scores(service.store, service.symbols, now)
-    signals = {s: news_summary(service.store, s, service.settings, now) for s in stocks}
-    use_news = all(v["status"] == "available" for v in signals.values())
+    signals = {s: news_with_evidence(service.store, s, service.settings, now)["evidence"] for s in stocks}
+    use_news = news_options(service.settings)["enabled"]
     learned = feedback_weights(service.store, service.symbols, service.settings) if feedback_config(service.settings)["enabled"] else {}
     def adjustment(key):
         return learned.get(key, {}).get("multiplier", 1.0)
@@ -810,7 +914,14 @@ def monthly_plan(service, today=None, budget_override=None, enforce_cap=True, wi
         if fundamentals:
             components["fundamentals"] = fundamentals[symbol]
         if use_news:
-            components["news"] = signals[symbol]["score"] / 100
+            raw_news = signals[symbol]["raw_score"]
+            components["news"] = raw_news / 100 if raw_news is not None else 0.5
+        quality = recommendation_confidence(symbol, rank, use_value, value_history, fundamentals, signals[symbol])
+        # Move uncertain directional factors toward neutral. Concentration is directly observed.
+        for key in ("history", "valuation", "news", "fundamentals"):
+            if weights[key] > 0:
+                components[key] = 0.5 + (components[key] - 0.5) * quality[key]
+        confidence = round(100 * sum(weights[k] * quality[k] for k in weights), 1)
         points = {k: round(100 * weights[k] * v, 2) for k, v in components.items()}
         score = sum(100 * weights[k] * v for k, v in components.items())
         reasons = [f"Tracked weight is {weight * 100:.2f}%." + (f" Allocation cap is {cap * 100:.0f}%." if enforce_cap else " Allocation cap is off."),
@@ -821,13 +932,18 @@ def monthly_plan(service, today=None, budget_override=None, enforce_cap=True, wi
             reasons.append(f"Annual financial score is {fundamentals[symbol]*100:.2f}/100 from SEC facts.")
         if value_history:
             reasons.append("Valuation blends relative P/E and the stored P/E range.")
-        if use_news:
-            reasons.append(f"News signal is {signals[symbol]['score']:.2f}/100 across "
-                           f"{signals[symbol]['source_count']} named sources.")
+        if use_news and signals[symbol]["status"] == "available":
+            reasons.append(f"Filtered news signal is {signals[symbol]['raw_score']:.2f}/100 across "
+                           f"{signals[symbol]['origin_count']} named origins and {signals[symbol]['event_count']} stories; "
+                           f"evidence-adjusted signal is {signals[symbol]['adjusted_score']:.2f}/100.")
+        elif use_news:
+            reasons.append("News evidence is unavailable for this stock. Its news contribution is neutral.")
         amount = math.floor(min(budget, max_usd * rate) * 100) / 100 if rate else None
         candidates.append({"symbol": symbol, "priority_score": round(score, 2),
                            "weight_pct": round(weight * 100, 2), "amount_inr": amount,
-                           "components": points, "reasons": reasons})
+                           "components": points, "reasons": reasons, "evidence_confidence": confidence,
+                           "factor_quality": {k: round(v * 100, 1) for k, v in quality.items()},
+                           "news_evidence": signals[symbol]})
     candidates.sort(key=lambda c: (-c["priority_score"], c["weight_pct"], c["symbol"]))
     if not candidates or budget == 0:
         result.update(status="no_candidate", reasons=["No budget or no stock is below the concentration cap."])
@@ -841,12 +957,14 @@ def monthly_plan(service, today=None, budget_override=None, enforce_cap=True, wi
     if not use_value:
         reasons.append("Valuation is excluded because recent trailing P/E is incomplete.")
     if not use_news:
-        reasons.append("News is excluded from all scores until every stock has enough recent source coverage.")
+        reasons.append("News analysis is disabled.")
     if rate is None:
         reasons.append("A recent USD/INR reference rate is unavailable; amount is withheld.")
     reasons.append("This heuristic does not predict returns or assess earnings quality.")
     result.update(status="review", candidate=top["symbol"], amount_inr=top["amount_inr"],
                   priority_score=top["priority_score"], components=top["components"],
+                  evidence_confidence=top["evidence_confidence"], factor_quality=top["factor_quality"],
+                  news_evidence=top["news_evidence"],
                   weights_pct={k: round(v * 100, 1) for k, v in weights.items()},
                   method="Concentration, historical risk/return, valuation, news and annual financial facts where available",
                   reasons=reasons, alternatives=candidates[1:], fx_rate=rate,
