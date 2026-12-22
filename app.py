@@ -28,6 +28,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import yfinance as yf
 import ml_research
+import historical_validation
 
 ROOT = Path(__file__).resolve().parent
 UTC = timezone.utc
@@ -2212,6 +2213,10 @@ class Service:
             ml_research.refresh_if_due(self.store, self.settings, self.symbols)
         except Exception as exc:
             errors['ml_research'] = str(exc)
+        try:
+            historical_validation.refresh(self.store, self.settings, self.symbols)
+        except Exception as exc:
+            errors['historical_validation'] = str(exc)
         with self.lock:
             self.status.update(running=False, last_finished=utc_now(), errors=errors)
         print(utc_now(), 'cycle complete', errors, flush=True)
@@ -2251,6 +2256,8 @@ class Service:
             schedule = self.store.report('ml_schedule')
             return {'report': report['data'] if report else None,
                     'schedule': schedule['data'] if schedule else None}
+        if path == '/v1/historical-validation':
+            return historical_validation.dashboard(self.store, self.settings, self.symbols)
         if path == '/v1/window-returns':
             return selected_window_returns(self, query.get('window', ['all'])[0])
         if path == '/v1/research':
@@ -2483,10 +2490,13 @@ def main():
     parser = argparse.ArgumentParser(description="Local stock research dashboard")
     parser.add_argument("--once", action="store_true", help="Run one update without starting the web server")
     parser.add_argument('--ml-train', action='store_true', help='Bootstrap or refresh price-based ML research, then exit')
+    parser.add_argument('--validate-history', action='store_true', help='Refresh the price-only historical validation, then exit')
     parser.add_argument("--backfill", action="store_true", help="Add missing older prices, then exit")
     parser.add_argument("--backfill-news", action="store_true", help="Add missing older prices and a bounded news sample, then exit")
     parser.add_argument("--import-data", type=Path, help="Copy an existing learning.sqlite3 into this app's data folder")
     args = parser.parse_args()
+    if args.validate_history and (args.once or args.ml_train or args.backfill or args.backfill_news or args.import_data):
+        parser.error('Use --validate-history by itself')
     if args.ml_train and (args.once or args.backfill or args.backfill_news or args.import_data):
         parser.error('Use --ml-train by itself')
     if args.import_data:
@@ -2507,6 +2517,13 @@ def main():
         run_backfill(settings, args.backfill_news)
         return
     service = Service(settings, ROOT / "data")
+    if args.validate_history:
+        historical_validation.refresh(service.store, settings, service.symbols, force=True)
+        result = service.store.report('historical_validation')['data']
+        print('Historical validation:', result['status'], result.get('detail', ''))
+        if result.get('download_failures'):
+            print('Price download warnings:', result['download_failures'])
+        return
     if args.ml_train:
         report = ml_research.scheduled_run(service.store, settings, service.symbols)
         print(f"ML research ready: {report['training_symbols']} symbols, {report['training_rows']} rows")

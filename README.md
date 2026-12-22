@@ -218,3 +218,39 @@ Optional settings include enable_fundamentals, enable_macro and
 research_cost_bps. The local Ollama model remains optional for news.
 No orders are placed. Scores are research heuristics and cannot guarantee
 future returns.
+
+## Historical price validation
+
+The Price strategy backtest panel evaluates the dashboard's price-ranking
+rule on earlier adjusted closes. It compares the selected stock with an
+equal-weight watchlist and SPY over non-overlapping 7-, 30- and 90-session
+periods. The signal uses closes through the decision date and enters at the
+next close. The test uses today's tracked symbols and has selection bias.
+It does not reconstruct historical news, valuation, holdings or fundamentals,
+and it does not change recommendation weights.
+
+Validation refreshes weekly by default. To refresh immediately, stop the app
+and run `python app.py --validate-history` or `InvestmentAI.exe --validate-history`.
+The first run may download several years of prices for the tracked stocks
+and SPY. Network failures are displayed in the panel.
+
+Optional config.json settings:
+
+```json
+"historical_validation": {
+  "enabled": true,
+  "history_years": 7,
+  "lookback_sessions": 60,
+  "refresh_days": 7
+}
+```
+
+## Windows executable settings
+
+The build creates editable config.json and stocks.json beside InvestmentAI.exe.
+The executable reads each sidecar when present. If a sidecar is absent, it
+uses the copy in %LOCALAPPDATA%\InvestmentAI. Restart the app after edits.
+The database remains in %LOCALAPPDATA%\InvestmentAI\data. Existing sidecars
+are preserved when rebuilding into the same output folder. If you previously
+edited the AppData copies, copy them beside the executable before launching
+to keep those settings.

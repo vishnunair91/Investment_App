@@ -13,6 +13,12 @@ BOOTSTRAP = '''import sys
 BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 ROOT = (Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
         / "InvestmentAI") if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+def config_file(name):
+    if getattr(sys, "frozen", False):
+        beside_exe = Path(sys.executable).resolve().parent / name
+        if beside_exe.is_file():
+            return beside_exe
+    return ROOT / name
 if getattr(sys, "frozen", False):
     ROOT.mkdir(parents=True, exist_ok=True)
     for name in ("config.json", "stocks.json"):
@@ -23,12 +29,14 @@ if getattr(sys, "frozen", False):
     if seed.exists() and not db.exists():
         db.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(seed, db)
+    for name in ("config.json", "stocks.json"):
+        print(f"Reading {name}: {config_file(name)}", flush=True)
 '''
 
 
 def prepare(project, stage, include_history):
     stage.mkdir(parents=True, exist_ok=True)
-    required = ("app.py", "ml_research.py", "dashboard.html", "config.json", "stocks.json")
+    required = ("app.py", "ml_research.py", "historical_validation.py", "dashboard.html", "config.json", "stocks.json")
     for name in required:
         if not (project / name).is_file():
             raise FileNotFoundError(project / name)
@@ -39,6 +47,11 @@ def prepare(project, stage, include_history):
         raise ValueError("app.py has changed. Check its ROOT and dashboard paths before building.")
     source = source.replace(root_line, BOOTSTRAP, 1)
     source = source.replace(dashboard_path, 'BUNDLE_ROOT / "dashboard.html"', 1)
+    for name in ("config.json", "stocks.json"):
+        anchor = f"ROOT / '{name}'"
+        if source.count(anchor) != 1:
+            raise ValueError(f"Cannot locate the {name} settings path in app.py.")
+        source = source.replace(anchor, f"config_file('{name}')", 1)
     browser_anchor = "    try:\n        server.serve_forever()"
     if source.count(browser_anchor) != 1:
         raise ValueError("Cannot find the dashboard server startup in app.py.")
@@ -96,6 +109,11 @@ def main():
             cmd += ["--collect-all", package]
         cmd += ["--copy-metadata", "yfinance", str(stage / "app.py")]
         subprocess.run(cmd, check=True, cwd=stage)
+    for name in ("config.json", "stocks.json"):
+        destination = output / name
+        if not destination.exists():
+            shutil.copy2(project / name, destination)
+        print(f"Editable settings: {destination}")
     print(f"Built {output / 'InvestmentAI.exe'}")
     print("Runtime files are stored in %LOCALAPPDATA%\\InvestmentAI.")
 

@@ -125,6 +125,11 @@ main{max-width:1448px;padding:30px 24px 50px;margin:auto}.intro{display:flex;jus
     <p class="footnote">Weight adjustments use matured, non-overlapping 30-session comparisons. Outcomes reflect price changes relative to the tracked watchlist.</p>
   </section>
   <section class="panel">
+    <div class="panelhead"><div><div class="eyebrow">HISTORICAL VALIDATION</div><h2>Price strategy backtest</h2></div><span class="tag">Shadow test</span></div>
+    <p class="muted">Compare the historical price ranking with equal weight and SPY using earlier data. This test does not change recommendations.</p>
+    <div id="validationBody" aria-live="polite"><p class="muted">Loading historical validation...</p></div>
+  </section>
+  <section class="panel">
     <div class="panelhead"><div><div class="eyebrow">COLLECTION STATUS</div><h2>News sources &amp; filings</h2></div><span class="tag">Source coverage</span></div>
     <p class="muted">See connected providers and recent official SEC filings. Filings are shown separately from sentiment scores.</p>
     <div id="sourceStatus" class="signal-grid" aria-live="polite"><p class="muted">Loading sources...</p></div>
@@ -209,7 +214,7 @@ function render(data){
   if (stocks.some(s=>s.symbol===previous)) select.value=previous;
   if (!budgetSet) { $("simBudget").value = data.monthly_budget_inr; budgetSet = true; }
   renderChart(); renderPulse(pulse); renderTable(stocks,ranks); renderHoldings(stocks,p.holding_weights_pct);
-  renderMonthlyPlan(); renderNewsSignals(); renderFeedback(); renderSources(); renderResearch(); renderML(); renderPerformance();
+  renderMonthlyPlan(); renderNewsSignals(); renderFeedback(); renderSources(); renderResearch(); renderML(); renderPerformance(); renderHistoricalValidation();
   renderNotes(stocks); renderNews(stocks); loadReturnWindow();
 }
 function renderPulse(p){
@@ -710,6 +715,42 @@ async function renderResearch() {
   } catch(error) {
     if(request===researchRequest) { box.replaceChildren(); empty(box,error.message); }
   }
+}
+
+async function renderHistoricalValidation() {
+  const box=$("validationBody");
+  try {
+    const response=await fetch("/v1/historical-validation",{cache:"no-store"});
+    if(!response.ok) throw new Error("Historical validation unavailable. Restart the app after updating.");
+    const d=await response.json();
+    box.replaceChildren();
+    if(d.status!=="available" && d.status!=="insufficient") {
+      empty(box,d.detail || "Historical validation is disabled."); return;
+    }
+    box.append(el("p",d.detail,"muted"));
+    if(d.first_spy_day) box.append(el("p","Price coverage: " + d.first_spy_day + " to " + d.last_spy_day +
+      " · " + d.lookback_sessions + "-session signal · " + d.cost_bps + " bps round trip","footnote"));
+    Object.entries(d.horizons || {}).forEach(([h,v])=>{
+      const section=el("div",null,"research-section");
+      section.append(el("h3",h + "-session windows"));
+      if(!v.windows) empty(section,"No complete windows.");
+      else {
+        researchMetric(section,"Non-overlapping windows",v.windows);
+        Object.entries(v.strategies).forEach(([name,r])=>{
+          const labels={price_rank:"Dashboard price rank",momentum:"Momentum only",low_volatility:"Low volatility only",
+            small_drawdown:"Small drawdown only",equal_weight:"Equal weight",spy:"SPY"};
+          researchMetric(section,labels[name] || name,pct(r.mean_net_pct) + " mean net");
+          if(name==="price_rank") section.append(el("p","Excess vs equal weight " + r.excess_equal_pp.toFixed(2) +
+            " pp · vs SPY " + r.excess_spy_pp.toFixed(2) + " pp · wins vs equal weight " +
+            pct(r.win_vs_equal_pct) + " · window-end drawdown " + pct(r.window_end_drawdown_pct),"muted"));
+        });
+      }
+      box.append(section);
+    });
+    if(d.limitations) box.append(el("p",d.limitations,"footnote"));
+    if(Object.keys(d.download_failures || {}).length)
+      box.append(el("p","Some price downloads failed. Results may be incomplete or stale.","notice"));
+  } catch(error) { box.replaceChildren(); empty(box,error.message); }
 }
 
 async function renderML() {
